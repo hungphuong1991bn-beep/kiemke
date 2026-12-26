@@ -3,7 +3,7 @@
 body{margin:0;background:var(--bg);color:var(--ink);font:16px system-ui,sans-serif}main{max-width:640px;margin:auto;padding:12px}nav{display:flex;gap:6px}nav button{flex:1}
 section{background:var(--card);padding:12px;margin-top:12px;border-radius:6px}label{display:block;margin:8px 0}input,select{box-sizing:border-box;width:100%;padding:10px;font:inherit;border:1px solid var(--line);border-radius:4px;background:var(--card);color:var(--ink)}
 button{padding:10px;font:inherit;border:0;border-radius:4px;background:var(--cu);color:#fff}.row{display:flex;gap:6px;margin:6px 0}#net{font-size:34px;font-weight:700;color:var(--cu)}img{max-width:100%}.item{border-bottom:1px solid var(--line);padding:8px 0}</style>
-<main><h2>Kiểm kê đồng AOMAGA</h2><nav><button data-v="form">Phiếu mới</button><button data-v="list">Phiếu</button><button data-v="stock">Tồn kho</button><button data-v="set">Cài đặt</button></nav><div id="v"></div></main>
+<main><h2>Kiểm kê đồng AOMAGA</h2><nav><button data-v="scan">Quét thẻ</button><button data-v="form">Phiếu mới</button><button data-v="list">Phiếu</button><button data-v="stock">Tồn kho</button><button data-v="set">Cài đặt</button></nav><div id="v"></div></main>
 <script>
 const $=s=>document.querySelector(s),esc=s=>String(s??'').replace(/[&<>"]/g,c=>'&#'+c.charCodeAt(0)+';');
 const num=s=>{s=String(s).trim();return /^\d+(,\d{1,3})?$/.test(s)?Math.round(+s.replace(',','.')*1000):NaN};
@@ -19,30 +19,62 @@ $('#v').innerHTML=`<section><label>Chụp hoặc chọn ảnh thẻ<input type="
 ${FIELDS.map(([k,l,t])=>`<label>${l}<input data-k="${k}" type="${t||'text'}" value="${esc(cur[k])}"></label>`).join('')}
 <b>Bì (tên, kg một cái, số lượng)</b>${cur.tares.map((t,i)=>`<div class="row" data-i="${i}"><input data-t="name" value="${esc(t.name)}"><input data-t="w" inputmode="decimal" value="${esc(t.w)}"><input data-t="q" type="number" min="1" value="${esc(t.q)}"><button data-del="${i}">×</button></div>`).join('')}
 <button id="add">Thêm bì</button><p>Khối lượng tịnh (kg)</p><div id="net"></div><button id="save">Xác nhận và lưu phiếu</button></section>`;net()}
-function calc(){const g=num(cur.gross||'');let tare=0;for(const t of cur.tares){if(!t.w&&!t.name)continue;const w=num(t.w),q=+t.q;if(isNaN(w)||!Number.isInteger(q)||q<1)return NaN;tare+=w*q}return g-tare}
+function calc(c=cur){const g=num(c.gross||'');let tare=0;for(const t of c.tares){if(!t.w&&!t.name)continue;const w=num(t.w),q=+t.q;if(isNaN(w)||!Number.isInteger(q)||q<1)return NaN;tare+=w*q}return g-tare}
 function net(){const n=calc();$('#net').textContent=n>=0?kg(n):'Chưa hợp lệ'}
 function shrink(file){return new Promise((ok,no)=>{const i=new Image();i.onload=()=>{const r=Math.min(1,1600/Math.max(i.width,i.height)),c=document.createElement('canvas');c.width=i.width*r;c.height=i.height*r;c.getContext('2d').drawImage(i,0,0,c.width,c.height);URL.revokeObjectURL(i.src);ok(c.toDataURL('image/jpeg',.8))};i.onerror=no;i.src=URL.createObjectURL(file)})}
-async function ai(){const key=localStorage.key_gemini;if(!key)return alert('Nhập khoá Gemini trong Cài đặt');const b=$('#ai'),target=cur;b.disabled=true;b.textContent='Đang đọc...';
-try{const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${localStorage.model||'gemini-3.8-flash'}:generateContent`,{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':key},body:JSON.stringify({contents:[{parts:[{inline_data:{mime_type:'image/jpeg',data:target.img.split(',')[1]}},{text:'Đọc thẻ kiểm kê cuộn đồng. Trả JSON {"date":"yyyy-mm-dd","card":"","roll":"","type":"","loc":"","gross":"","tares":[{"name":"","w":"","q":1}]}. Số kg dùng dấu phẩy thập phân, không có dấu hàng nghìn. Không đọc rõ thì để chuỗi rỗng, không đoán.'}]}],generationConfig:{responseMimeType:'application/json'}})});
+const PROMPT='Đọc thẻ kiểm kê cuộn đồng. Dòng in "KK dd/mm/yy" là ngày kiểm kê (26/12/26 = 2026-12-26). Số in cỡ lớn là số thẻ (card). Chữ viết tay: số đầu tiên là tổng trọng lượng (gross); mỗi số đứng sau dấu trừ là một bì riêng, số lượng 1 (ví dụ "259 / -31.3-1" là gross 259, hai bì 31.3 và 1). Trả JSON {"date":"yyyy-mm-dd","card":"","roll":"","type":"","loc":"","gross":"","tares":[{"name":"Bì 1","w":"","q":1}],"raw":"chép nguyên chữ viết tay","sure":true}. Số kg không có dấu hàng nghìn. Không đọc rõ thì để chuỗi rỗng, không đoán. Nếu có bất kỳ chữ số nào mờ hoặc dễ nhầm thì sure=false.';
+const dec=v=>String(v??'').trim().replace('.',',');
+async function readCard(img){const key=localStorage.key_gemini;if(!key)throw Error('Chưa nhập khoá Gemini trong Cài đặt');
+const r=await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${localStorage.model||'gemini-3.8-flash'}:generateContent`,{method:'POST',headers:{'content-type':'application/json','x-goog-api-key':key},signal:AbortSignal.timeout(60000),body:JSON.stringify({contents:[{parts:[{inline_data:{mime_type:'image/jpeg',data:img.split(',')[1]}},{text:PROMPT}]}],generationConfig:{responseMimeType:'application/json'}})});
 const j=await r.json();if(!r.ok)throw Error(j.error?.message||r.status);const d=JSON.parse(j.candidates[0].content.parts.map(p=>p.text||'').join(''));
-for(const[k]of FIELDS)if(d[k])target[k]=String(d[k]);if(d.tares?.length)target.tares=d.tares;if(cur===target&&$('#ai')){form();alert('Hãy đối chiếu số với thẻ trước khi lưu')}}
+d.gross=dec(d.gross);d.tares=(Array.isArray(d.tares)?d.tares:[]).map((t,i)=>({name:t.name||'Bì '+(i+1),w:dec(t.w),q:t.q||1}));return d}
+function fill(t,d){for(const[k]of FIELDS)if(d[k])t[k]=String(d[k]);if(d.tares.length)t.tares=d.tares;if(d.raw)t.raw=String(d.raw)}
+// Trả về lý do cần người kiểm tra; chuỗi rỗng nghĩa là được tự lưu
+function doubt(t,d,old){
+if(d.sure!==true)return 'AI không chắc chữ số';
+if(!/^\d{4}-\d\d-\d\d$/.test(d.date||'')||isNaN(Date.parse(d.date)))return 'Không đọc được ngày';
+if(!(d.card||d.roll))return 'Không đọc được số thẻ';
+if(!d.tares.length)return 'Không thấy số bì';
+const n=calc(t);if(!(n>0))return 'Trọng lượng không hợp lệ';
+const a=(String(d.raw||'').match(/\d+([.,]\d+)?/g)||[]).map(x=>num(dec(x))).join();
+const b=[num(d.gross),...d.tares.map(x=>num(x.w))].join();
+if(a!==b||d.tares.some(x=>+x.q!==1))return 'Số tách ra không khớp chữ viết tay';
+if(old.some(o=>o.date===t.date&&(o.card||o.roll)===(t.card||t.roll)))return 'Trùng thẻ đã có trong ngày';
+return ''}
+let busy=false,done=[],progress='';
+function scan(){$('#v').innerHTML=`<section>${busy?`<p>${progress}</p>`:`<label>Chụp thẻ (đọc xong tự lưu)<input type="file" id="scanCam" accept="image/*" capture="environment"></label><label>Hoặc chọn nhiều ảnh có sẵn<input type="file" id="scanFiles" accept="image/*" multiple></label>`}
+${done.map(t=>`<div class="item"><b>Thẻ ${esc(t.card||t.roll||'?')}</b>: ${t.review?'⚠ Cần kiểm tra ('+esc(t.review)+')':'✓ Đã lưu '+kg(t.net)+' kg'}<br>${esc(t.date)} | Viết tay: ${esc(t.raw)}<img src="${t.img}"><div class="row"><button data-edit="${t.id}">${t.review?'Kiểm tra':'Sửa'}</button><button data-rm="${t.id}">Xoá</button></div></div>`).join('')}</section>`}
+async function scanAll(files){if(busy)return;busy=true;let i=0;
+const show=()=>{if(current==='scan')scan()};
+try{for(const f of files){progress=`Đang đọc ảnh ${++i}/${files.length}...`;show();
+const t={...blank(),id:Date.now(),date:'',tares:[]};
+try{t.img=await shrink(f)}catch(x){alert('Không mở được ảnh '+f.name);continue}
+try{const d=await readCard(t.img);fill(t,d);t.review=doubt(t,d,await all())}catch(x){t.review='Lỗi đọc: '+x.message}
+if(!t.date)t.date=new Date().toLocaleDateString('sv');
+if(!t.tares.length)t.tares=blank().tares;
+t.net=t.review?0:calc(t);if(!t.review)delete t.review;
+await tx('readwrite',s=>s.put(t));done.unshift(t);navigator.vibrate?.(t.review?[100,80,100]:80)}}
+catch(x){alert('Lỗi: '+x.message)}finally{busy=false;show()}}
+async function ai(){const b=$('#ai'),target=cur;b.disabled=true;b.textContent='Đang đọc...';
+try{fill(target,await readCard(target.img));if(cur===target&&$('#ai')){form();alert('Hãy đối chiếu số với thẻ trước khi lưu')}}
 catch(e){alert('AI không đọc được: '+e.message)}finally{if(b.isConnected){b.disabled=false;b.textContent='Đọc thẻ bằng AI'}}}
-async function list(){const a=(await all()).sort((x,y)=>y.id-x.id);$('#v').innerHTML='<section>'+(a.map(t=>`<div class="item"><b>${esc(t.roll||t.card)}</b> ${esc(t.date)}: ${kg(t.net)} kg<div class="row"><button data-edit="${t.id}">Sửa</button><button data-rm="${t.id}">Xoá</button></div></div>`).join('')||'Chưa có phiếu. Bấm "Phiếu mới" để bắt đầu.')+'</section>'}
+async function list(){const a=(await all()).sort((x,y)=>y.id-x.id);$('#v').innerHTML='<section>'+(a.map(t=>`<div class="item"><b>${esc(t.roll||t.card)}</b> ${esc(t.date)}: ${t.review?'⚠ Cần kiểm tra ('+esc(t.review)+')':kg(t.net)+' kg'}<div class="row"><button data-edit="${t.id}">Sửa</button><button data-rm="${t.id}">Xoá</button></div></div>`).join('')||'Chưa có phiếu. Bấm "Phiếu mới" để bắt đầu.')+'</section>'}
 const latest=a=>Object.values(Object.fromEntries(a.sort((x,y)=>x.date.localeCompare(y.date)||x.id-y.id).map(t=>[t.roll||t.card,t])));
-async function stock(){const a=latest(await all());$('#v').innerHTML=`<section><div id="net">${kg(a.reduce((s,t)=>s+t.net,0))} kg</div>${a.length} cuộn${a.map(t=>`<div class="item">${esc(t.roll||t.card)}, ${esc(t.type)}, ${esc(t.loc)}: ${kg(t.net)} kg</div>`).join('')}</section>`}
+async function stock(){const a=latest((await all()).filter(t=>!t.review));$('#v').innerHTML=`<section><div id="net">${kg(a.reduce((s,t)=>s+t.net,0))} kg</div>${a.length} cuộn${a.map(t=>`<div class="item">${esc(t.roll||t.card)}, ${esc(t.type)}, ${esc(t.loc)}: ${kg(t.net)} kg</div>`).join('')}</section>`}
 function set(){$('#v').innerHTML=`<section><label>Khoá Gemini (chỉ lưu trên máy này)<input id="key" type="password" value="${esc(localStorage.key_gemini)}"></label><label>Model<input id="model" value="${esc(localStorage.model||'gemini-3.8-flash')}"></label></section><section><button id="csv">Xuất Excel (CSV)</button> <button id="bk">Tải bản sao lưu</button><label>Phục hồi từ file sao lưu<input type="file" id="rs" accept=".json"></label></section>`}
 async function download(name,text){const P=window.Capacitor?.Plugins;if(window.Capacitor?.isNativePlatform()){const f=await P.Filesystem.writeFile({path:name,data:text,directory:'CACHE',encoding:'utf8'});return P.Share.share({files:[f.uri]})}const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text]));a.download=name;a.click()}
-const views={form,list,stock,set};
+const views={scan,form,list,stock,set};
+let current='scan';
 document.onclick=async e=>{const b=e.target.closest('button');if(!b)return;const d=b.dataset;try{
-if(d.v){if(d.v==='form')cur=null;views[d.v]()}
+if(d.v){if(d.v==='form')cur=null;current=d.v;views[d.v]()}
 else if(d.del){cur.tares.splice(+d.del,1);form()}else if(b.id==='add'){cur.tares.push({name:'',w:'',q:1});form()}else if(b.id==='ai')ai();
-else if(b.id==='save'){const n=calc();if(!(n>=0)||!(cur.roll||cur.card)||!cur.date)return alert('Cần ngày, số thẻ hoặc mã cuộn, và trọng lượng hợp lệ');await tx('readwrite',s=>s.put({...cur,net:n}));cur=null;list()}
-else if(d.edit){cur=(await all()).find(t=>t.id==d.edit);form()}
-else if(d.rm){if(confirm('Xoá phiếu này?')){await tx('readwrite',s=>s.delete(+d.rm));list()}}
+else if(b.id==='save'){const n=calc();if(!(n>=0)||!(cur.roll||cur.card)||!cur.date)return alert('Cần ngày, số thẻ hoặc mã cuộn, và trọng lượng hợp lệ');const{review,...ok}=cur;await tx('readwrite',s=>s.put({...ok,net:n}));done=done.map(t=>t.id===ok.id?{...ok,net:n}:t);cur=null;current='list';list()}
+else if(d.edit){cur=(await all()).find(t=>t.id==d.edit);current='form';form()}
+else if(d.rm){if(confirm('Xoá phiếu này?')){await tx('readwrite',s=>s.delete(+d.rm));done=done.filter(t=>t.id!=d.rm);views[current]()}}
 else if(b.id==='bk')await download('saoluu-kiemke.json',JSON.stringify(await all()));
-else if(b.id==='csv'){const q=v=>{v=String(v??'');if(/^[=+\-@]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'};await download('kiemke.csv','\ufeff'+[[...FIELDS.map(f=>f[1]),'Tịnh (kg)'],...(await all()).map(t=>[...FIELDS.map(f=>t[f[0]]),String(t.net/1000).replace('.',',')])].map(r=>r.map(q).join(';')).join('\r\n'))}
+else if(b.id==='csv'){const q=v=>{v=String(v??'');if(/^[=+\-@]/.test(v))v="'"+v;return '"'+v.replace(/"/g,'""')+'"'};await download('kiemke.csv','\ufeff'+[[...FIELDS.map(f=>f[1]),'Tịnh (kg)','Trạng thái'],...(await all()).map(t=>[...FIELDS.map(f=>t[f[0]]),t.review?'':String(t.net/1000).replace('.',','),t.review?'Cần kiểm tra':''])].map(r=>r.map(q).join(';')).join('\r\n'))}
 }catch(x){alert('Lỗi: '+x.message)}};
 document.oninput=e=>{const t=e.target,d=t.dataset;if(d.k)cur[d.k]=t.value;else if(d.t)cur.tares[t.parentNode.dataset.i][d.t]=t.value;else{if(t.id==='key')localStorage.key_gemini=t.value.trim();if(t.id==='model')localStorage.model=t.value.trim();return}net()};
-document.onchange=async e=>{const t=e.target,f=t.files?.[0];if(!f)return;try{if(t.id==='cam'){cur.img=await shrink(f);form()}else if(t.id==='rs'){const a=JSON.parse(await f.text());if(!Array.isArray(a)||!a.every(x=>x.id&&x.date&&Number.isFinite(x.net)&&Array.isArray(x.tares)))throw Error('File không đúng');for(const x of a)await tx('readwrite',s=>s.put(x));alert('Đã phục hồi '+a.length+' phiếu')}}catch(x){alert('Lỗi: '+x.message)}};
-form();
+document.onchange=async e=>{const t=e.target,f=t.files?.[0];if(!f)return;if(t.id==='scanCam'||t.id==='scanFiles')return scanAll([...t.files]);try{if(t.id==='cam'){cur.img=await shrink(f);form()}else if(t.id==='rs'){const a=JSON.parse(await f.text());if(!Array.isArray(a)||!a.every(x=>x.id&&x.date&&Number.isFinite(x.net)&&Array.isArray(x.tares)))throw Error('File không đúng');for(const x of a)await tx('readwrite',s=>s.put(x));alert('Đã phục hồi '+a.length+' phiếu')}}catch(x){alert('Lỗi: '+x.message)}};
+scan();
 </script></html>
