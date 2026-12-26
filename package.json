@@ -1,0 +1,4 @@
+{ "name": "kiemke-aomaga", "version": "1.0.0", "main": "main.js",
+  "dependencies": { "@capacitor/core": "^7", "@capacitor/android": "^7", "@capacitor/filesystem": "^7", "@capacitor/share": "^7" },
+  "devDependencies": { "@capacitor/cli": "^7", "electron": "^33", "electron-builder": "^25" },
+  "build": { "appId": "com.aomaga.kiemke", "productName": "KiemKe", "files": ["main.js", "www/**"] } }
